@@ -1,0 +1,40 @@
+[package]
+name = "agyr"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Fast, low-memory terminal dashboard over isolated tmux for managing multiple Antigravity CLI conversations in parallel"
+license = "MIT"
+repository = "https://github.com/Dijkie85/agyr"
+homepage = "https://github.com/Dijkie85/agyr"
+readme = "README.md"
+keywords = ["tui", "tmux", "antigravity", "ratatui", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+
+[[bin]]
+name = "agyr"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.28"
+libc = "0.2"
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+regex = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+toml = "0.8"
+unicode-width = "0.2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = 3
