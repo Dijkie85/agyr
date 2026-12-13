@@ -13,7 +13,7 @@ A fast, low-memory terminal dashboard written in Rust (`ratatui` + `crossterm` +
 ## Features
 
 - **Switch instantly without stopping agents**: every open conversation stays alive in its own hidden background pane inside an isolated `tmux -L agyr` server (your personal `~/.tmux.conf` is never modified).
-- **Local & read-only toward Antigravity**: reads Antigravity's local files (`conversation_summaries.db`, `projects/*.json`, `annotations/*.pbtxt`, `presence/*.lock`, `transcript.jsonl`) and local OS process info — no private APIs, no OAuth, and never mutates Antigravity conversation state (optional hooks via `agyr install-hooks` and daily GitHub Release checks are configurable and can be disabled).
+- **Local, read-only & ToS-compliant**: simply runs the official `agy` CLI inside `tmux` and reads local files (`conversation_summaries.db`, `projects/*.json`, `annotations/*.pbtxt`, `presence/*.lock`, `transcript.jsonl`) plus OS process info — no private APIs, no OAuth token reuse or scraping, and never mutates Antigravity conversation state, keeping it fully compliant with Antigravity's Terms and Conditions (optional official hooks via `agyr install-hooks` and daily GitHub Release checks are configurable and can be disabled).
 - **Linux & macOS support**: uses `/proc` on Linux and `ps` + `lsof` on macOS for live process tracking, RAM metrics, and presence-lock detection.
 - **Adaptive sidebar (20% default, resizable with `Alt+[` / `Alt+]`)**:
   - Toggle grouping between **Projects** and **Status** (`Needs attention`, `Running`, `Unread`, `Idle`).
