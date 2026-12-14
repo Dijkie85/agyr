@@ -79,8 +79,18 @@ pub enum Commands {
     },
     /// Open the shortcuts & help modal (internal)
     HelpModal,
+    /// Open the quit popup for the active client (internal, invoked by tmux)
+    QuitPopup {
+        /// Target tmux client tty
+        #[arg(long)]
+        client: Option<String>,
+    },
     /// Open the quit dialog (internal)
-    QuitModal,
+    QuitModal {
+        /// Target tmux client tty to detach if requested
+        #[arg(long)]
+        client: Option<String>,
+    },
     /// Print formatted summary for the tmux bottom status bar
     StatusBar,
     /// Install optional Antigravity hooks in ~/.gemini/config/hooks.json
@@ -433,7 +443,7 @@ fn cmd_help_modal(paths: AppPaths) -> i32 {
     0
 }
 
-fn read_managed_active_count(paths: &AppPaths) -> usize {
+pub fn read_managed_active_count(paths: &AppPaths) -> usize {
     let Ok(content) = fs::read_to_string(paths.status_snapshot_path()) else {
         return 0;
     };
@@ -445,7 +455,29 @@ fn read_managed_active_count(paths: &AppPaths) -> usize {
         .unwrap_or(0) as usize
 }
 
-fn cmd_quit_modal(paths: AppPaths, socket: String, session: String) -> i32 {
+fn cmd_quit_popup(paths: AppPaths, socket: String, session: String, client: Option<String>) -> i32 {
+    let tmux = TmuxManager::new(paths, socket, session);
+    if tmux.open_quit_popup_for(client.as_deref()) {
+        return 0;
+    }
+    // Graceful degradation on tmux < 3.2 (where display-popup is unavailable):
+    // bring focus to the sidebar (unhiding it first if needed) and show a hint.
+    let panes = tmux.list_panes();
+    if let Some(sidebar) = TmuxManager::find_sidebar_pane(&panes) {
+        if !sidebar.active_in_workspace {
+            let _ = tmux.toggle_sidebar();
+        } else {
+            tmux.focus_sidebar();
+        }
+    }
+    tmux.display_message(
+        client.as_deref(),
+        "Press q in the sidebar to quit, or Ctrl+b d to detach.",
+    );
+    0
+}
+
+fn cmd_quit_modal(paths: AppPaths, socket: String, session: String, client: Option<String>) -> i32 {
     let tmux = TmuxManager::new(paths.clone(), socket, session);
     let open_count = tmux
         .list_panes()
@@ -460,9 +492,10 @@ fn cmd_quit_modal(paths: AppPaths, socket: String, session: String) -> i32 {
 
     match choice {
         QuitChoice::Detach => {
-            if tmux.detach_client() {
+            if tmux.detach_client_target(client.as_deref()) {
                 0
             } else {
+                tmux.display_message(client.as_deref(), "Could not detach session.");
                 1
             }
         }
@@ -470,6 +503,7 @@ fn cmd_quit_modal(paths: AppPaths, socket: String, session: String) -> i32 {
             if tmux.kill_session() {
                 0
             } else {
+                tmux.display_message(client.as_deref(), "Could not stop agyr session.");
                 1
             }
         }
@@ -590,7 +624,12 @@ pub fn run_cli() -> i32 {
             cmd_new_modal(paths, cli.socket, cli.session, preselect_project)
         }
         Some(Commands::HelpModal) => cmd_help_modal(paths),
-        Some(Commands::QuitModal) => cmd_quit_modal(paths, cli.socket, cli.session),
+        Some(Commands::QuitPopup { client }) => {
+            cmd_quit_popup(paths, cli.socket, cli.session, client)
+        }
+        Some(Commands::QuitModal { client }) => {
+            cmd_quit_modal(paths, cli.socket, cli.session, client)
+        }
         Some(Commands::StatusBar) => cmd_status_bar(paths),
         Some(Commands::InstallHooks) => cmd_install_hooks(paths),
         Some(Commands::UninstallHooks) => cmd_uninstall_hooks(paths),

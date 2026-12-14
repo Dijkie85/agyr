@@ -842,18 +842,7 @@ impl SidebarApp {
 
     pub fn push_inapp_quit_modal(&mut self) {
         let open_count = self.snapshot.managed_open_count;
-        let active_count = self
-            .snapshot
-            .conversations
-            .iter()
-            .filter(|it| {
-                it.is_managed_open
-                    && matches!(
-                        it.status,
-                        ConversationStatus::Running | ConversationStatus::Attention
-                    )
-            })
-            .count();
+        let active_count = self.snapshot.managed_active_count();
         self.active_modal = Some(ActiveModal::Quit(QuitModalState::new(
             open_count,
             active_count,

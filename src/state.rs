@@ -373,22 +373,11 @@ impl StateCollector {
     }
 
     fn write_status_snapshot(&self, snapshot: &DashboardSnapshot) {
-        let managed_active_count = snapshot
-            .conversations
-            .iter()
-            .filter(|it| {
-                it.is_managed_open
-                    && matches!(
-                        it.status,
-                        ConversationStatus::Running | ConversationStatus::Attention
-                    )
-            })
-            .count();
         let payload = json!({
             "attention_count": snapshot.attention_count,
             "running_count": snapshot.running_count,
             "managed_open_count": snapshot.managed_open_count,
-            "managed_active_count": managed_active_count,
+            "managed_active_count": snapshot.managed_active_count(),
             "managed_total_rss_kb": snapshot.managed_total_rss_kb,
         });
         if let Ok(s) = serde_json::to_string(&payload) {

@@ -1,6 +1,6 @@
 //! Tests for optional hooks, state aggregation, config/state persistence, and tmux helpers.
 
-use agyr::cli::{Cli, Commands, format_status_bar};
+use agyr::cli::{Cli, Commands, format_status_bar, read_managed_active_count};
 use agyr::config::{
     AppPaths, DEFAULT_TMUX_SESSION, DEFAULT_TMUX_SOCKET, UIStatePatch, load_app_config,
     load_pending_meta, load_ui_state, record_pending_meta, resolve_sidebar_width, update_ui_state,
@@ -277,14 +277,16 @@ fn test_tmux_config_contains_keybindings_and_kitty_hyperlinks() {
     assert!(cfg.contains(r#"M-b run-shell "/usr/local/bin/agyr toggle-sidebar""#));
     assert!(cfg.contains(r#"M-[ run-shell "/usr/local/bin/agyr resize-sidebar -5""#));
     assert!(cfg.contains(r#"M-] run-shell "/usr/local/bin/agyr resize-sidebar 5""#));
-    assert!(cfg.contains(r#"C-q display-popup -E -w 56 -h 15 -b rounded -S "fg=#58a6ff" -T " Quit agyr " "/usr/local/bin/agyr quit-modal""#));
+    assert!(cfg.contains(
+        r##"C-q run-shell -b "/usr/local/bin/agyr quit-popup --client '#{client_tty}'""##
+    ));
     assert!(cfg.contains(r#"client-attached 'run-shell "/usr/local/bin/agyr resize-sidebar 0"'"#));
     assert!(cfg.contains(r#"client-resized 'run-shell "/usr/local/bin/agyr resize-sidebar 0"'"#));
     assert!(cfg.contains("xterm-kitty:hyperlinks"));
 }
 
 #[test]
-fn test_cli_parses_quit_modal_and_flags() {
+fn test_cli_parses_quit_commands_and_reads_managed_active_count() {
     let cli = Cli::try_parse_from([
         "agyr",
         "--socket",
@@ -292,11 +294,51 @@ fn test_cli_parses_quit_modal_and_flags() {
         "--session",
         "dev",
         "quit-modal",
+        "--client",
+        "/dev/pts/3",
     ])
     .unwrap();
     assert_eq!(cli.socket, "custom");
     assert_eq!(cli.session, "dev");
-    assert!(matches!(cli.command, Some(Commands::QuitModal)));
+    assert!(matches!(
+        cli.command,
+        Some(Commands::QuitModal {
+            client: Some(ref c)
+        }) if c == "/dev/pts/3"
+    ));
+
+    let cli_popup = Cli::try_parse_from([
+        "agyr",
+        "--socket",
+        "custom",
+        "--session",
+        "dev",
+        "quit-popup",
+        "--client",
+        "/dev/pts/7",
+    ])
+    .unwrap();
+    assert!(matches!(
+        cli_popup.command,
+        Some(Commands::QuitPopup {
+            client: Some(ref c)
+        }) if c == "/dev/pts/7"
+    ));
+
+    let tmp = tempdir().unwrap();
+    let paths = make_paths(tmp.path());
+    assert_eq!(read_managed_active_count(&paths), 0);
+
+    fs::create_dir_all(paths.status_snapshot_path().parent().unwrap()).unwrap();
+    fs::write(paths.status_snapshot_path(), "not json").unwrap();
+    assert_eq!(read_managed_active_count(&paths), 0);
+
+    fs::write(
+        paths.status_snapshot_path(),
+        r#"{"managed_open_count":3,"managed_active_count":2}"#,
+    )
+    .unwrap();
+    assert_eq!(read_managed_active_count(&paths), 2);
 }
 
 #[test]

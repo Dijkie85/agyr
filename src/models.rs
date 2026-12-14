@@ -167,3 +167,19 @@ pub struct DashboardSnapshot {
     pub active_conversation_id: Option<String>,
     pub hooks_installed: bool,
 }
+
+impl DashboardSnapshot {
+    /// Count managed open conversations that are currently running or awaiting attention.
+    pub fn managed_active_count(&self) -> usize {
+        self.conversations
+            .iter()
+            .filter(|it| {
+                it.is_managed_open
+                    && matches!(
+                        it.status,
+                        ConversationStatus::Running | ConversationStatus::Attention
+                    )
+            })
+            .count()
+    }
+}
