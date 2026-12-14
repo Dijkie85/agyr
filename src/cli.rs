@@ -277,7 +277,7 @@ fn render_placeholder_screen() {
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
     let cols = cols as usize;
     let rows = rows as usize;
-    let lines: [(&str, &str); 6] = [
+    let lines: [(&str, &str); 7] = [
         ("\x1b[1;36mAntigravity\x1b[0m", "Antigravity"),
         ("", ""),
         (
@@ -290,8 +290,12 @@ fn render_placeholder_screen() {
         ),
         ("", ""),
         (
-            "\x1b[2mAlt+←/→ switch pane · Alt+b sidebar · Alt+[/] width · Ctrl+q quit\x1b[0m",
-            "Alt+←/→ switch pane · Alt+b sidebar · Alt+[/] width · Ctrl+q quit",
+            "\x1b[2mAlt+←/→ switch pane · Alt+b sidebar · Alt+[/] width\x1b[0m",
+            "Alt+←/→ switch pane · Alt+b sidebar · Alt+[/] width",
+        ),
+        (
+            "\x1b[2mCtrl+q (any pane) or q (sidebar) to quit\x1b[0m",
+            "Ctrl+q (any pane) or q (sidebar) to quit",
         ),
     ];
 
@@ -547,10 +551,7 @@ pub fn format_status_bar(paths: &AppPaths) -> String {
         parts.push(format!("#[fg=#3fb950]● {} running#[default]", running));
     }
     parts.push(format!("Open: {} ({})", opened, format_ram_mb(rss_kb)));
-    parts.push(
-        "#[fg=#8b949e]Alt+←/→ pane · Alt+b sidebar · Alt+[/] width · Ctrl+q quit#[default]"
-            .to_string(),
-    );
+    parts.push("#[fg=#8b949e]Alt+←/→ pane · Alt+b sidebar · Ctrl+q quit#[default]".to_string());
     parts.join(" │ ")
 }
 
