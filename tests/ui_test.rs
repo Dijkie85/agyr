@@ -1053,3 +1053,243 @@ fn test_model_dropdown_border_clicks_and_live_refresh_preservation() {
     assert_eq!(st.dropdown, agyr::ui::modals::OpenDropdown::None);
     assert_eq!(st.model_idx, 0);
 }
+
+#[test]
+fn test_quit_modal_navigation_shortcuts_and_mouse() {
+    use agyr::ui::modals::{ModalAction, QuitChoice, QuitFocus, QuitModalState};
+
+    let mut st = QuitModalState::new(3, 2);
+    assert_eq!(st.focus, QuitFocus::Detach);
+
+    // Pressing 'q' does NOT close sessions (protects against accidental double-tap 'q')
+    assert_eq!(
+        st.handle_key(key(KeyCode::Char('q'))),
+        ModalAction::Continue
+    );
+    assert_eq!(st.focus, QuitFocus::Detach);
+
+    // Pressing 'd' immediately detaches
+    assert_eq!(
+        st.handle_key(key(KeyCode::Char('d'))),
+        ModalAction::Dismiss(Some(QuitChoice::Detach))
+    );
+
+    // Pressing Ctrl+q or Esc cancels safely
+    assert_eq!(
+        st.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL)),
+        ModalAction::Dismiss(None)
+    );
+    assert_eq!(st.handle_key(key(KeyCode::Esc)), ModalAction::Dismiss(None));
+
+    // Cycling focus forward & backward
+    assert_eq!(st.handle_key(key(KeyCode::Down)), ModalAction::Continue);
+    assert_eq!(st.focus, QuitFocus::QuitAll);
+    assert_eq!(
+        st.handle_key(key(KeyCode::Enter)),
+        ModalAction::Dismiss(Some(QuitChoice::QuitAll))
+    );
+
+    assert_eq!(st.handle_key(key(KeyCode::Tab)), ModalAction::Continue);
+    assert_eq!(st.focus, QuitFocus::Cancel);
+    assert_eq!(
+        st.handle_key(key(KeyCode::Enter)),
+        ModalAction::Dismiss(None)
+    );
+
+    assert_eq!(st.handle_key(key(KeyCode::Up)), ModalAction::Continue);
+    assert_eq!(st.focus, QuitFocus::QuitAll);
+    assert_eq!(st.handle_key(key(KeyCode::Up)), ModalAction::Continue);
+    assert_eq!(st.focus, QuitFocus::Detach);
+
+    // Render popup (56x15) and verify summary text & mouse click targets
+    let backend = TestBackend::new(56, 15);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| st.render_popup(f, f.area())).unwrap();
+    let buf = terminal.backend().buffer().clone();
+    let all_text: String = (0..15)
+        .map(|y| buffer_row_text(&buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        all_text.contains("3 open conversations (2 active)."),
+        "expected active count summary, got:\n{}",
+        all_text
+    );
+    assert!(all_text.contains("Detach (keep running)"));
+    assert!(all_text.contains("Quit & close all"));
+    assert!(all_text.contains("Cancel"));
+
+    let find_row = |needle: &str| -> u16 {
+        (0..15)
+            .find(|&y| buffer_row_text(&buf, y).contains(needle))
+            .unwrap_or_else(|| panic!("row containing {:?} not found in:\n{}", needle, all_text))
+    };
+
+    let detach_row = find_row("Detach (keep running)");
+    let quit_row = find_row("Quit & close all");
+    let cancel_row = find_row("Cancel");
+
+    assert_eq!(
+        st.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 28,
+            row: detach_row,
+            modifiers: KeyModifiers::NONE,
+        }),
+        ModalAction::Dismiss(Some(QuitChoice::Detach))
+    );
+    assert_eq!(
+        st.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 28,
+            row: quit_row,
+            modifiers: KeyModifiers::NONE,
+        }),
+        ModalAction::Dismiss(Some(QuitChoice::QuitAll))
+    );
+    assert_eq!(
+        st.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 28,
+            row: cancel_row,
+            modifiers: KeyModifiers::NONE,
+        }),
+        ModalAction::Dismiss(None)
+    );
+
+    // Zero-open narrow modal renders cleanly
+    let mut empty_st = QuitModalState::new(0, 0);
+    let backend_narrow = TestBackend::new(28, 20);
+    let mut term_narrow = Terminal::new(backend_narrow).unwrap();
+    term_narrow
+        .draw(|f| empty_st.render_narrow_modal(f, f.area()))
+        .unwrap();
+    let buf_narrow = term_narrow.backend().buffer().clone();
+    let narrow_text: String = (0..20)
+        .map(|y| buffer_row_text(&buf_narrow, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(narrow_text.contains("Quit agyr"));
+    assert!(narrow_text.contains("No open conversations"));
+}
+
+struct RecordingQuitTmux {
+    supports_popups: bool,
+    detach_calls: Mutex<usize>,
+    kill_calls: Mutex<usize>,
+}
+
+impl TmuxBackend for RecordingQuitTmux {
+    fn list_panes(&self) -> Vec<TmuxPaneInfo> {
+        Vec::new()
+    }
+    fn capture_pane_tail(&self, _pane_id: &str, _lines: usize) -> String {
+        String::new()
+    }
+    fn update_pane_conv_id(&self, _pane_id: &str, _real_conv_id: &str) {}
+    fn open_or_switch_conversation(&self, _c: &str, _cwd: Option<&Path>) -> Result<String, String> {
+        Ok(String::new())
+    }
+    fn start_new_conversation(&self, _req: &NewConvRequest) -> Result<(String, String), String> {
+        Ok((String::new(), String::new()))
+    }
+    fn close_conversation_pane(&self, _c: &str) -> bool {
+        false
+    }
+    fn close_all_conversation_panes(&self) -> usize {
+        0
+    }
+    fn get_client_ttys(&self) -> Vec<String> {
+        if self.supports_popups {
+            vec!["/dev/pts/1".to_string()]
+        } else {
+            Vec::new()
+        }
+    }
+    fn open_new_conversation_popup(&self, _p: Option<&str>) -> bool {
+        false
+    }
+    fn open_help_popup(&self) -> bool {
+        false
+    }
+    fn detach_client(&self) -> bool {
+        *self.detach_calls.lock().unwrap() += 1;
+        true
+    }
+    fn kill_session(&self) -> bool {
+        *self.kill_calls.lock().unwrap() += 1;
+        true
+    }
+    fn supports_popups(&self) -> bool {
+        self.supports_popups
+    }
+}
+
+#[test]
+fn test_sidebar_quit_hotkeys_detach_and_kill_and_search_safety() {
+    use agyr::ui::app::{PopupKind, SideEffect};
+
+    let tmp = tempdir().unwrap();
+    let paths = seed_fixture(tmp.path());
+    let fake_tmux = Arc::new(RecordingQuitTmux {
+        supports_popups: false,
+        detach_calls: Mutex::new(0),
+        kill_calls: Mutex::new(0),
+    });
+
+    let mut app = SidebarApp::new(
+        paths.clone(),
+        Some(fake_tmux.clone()),
+        None,
+        Some(60.0),
+        Some(false),
+        0.0,
+    );
+    app.refresh_state_sync(true);
+
+    // Typing 'q' in search input must type into search, NOT open quit modal
+    app.handle_key(key(KeyCode::Char('/')));
+    app.handle_key(key(KeyCode::Char('q')));
+    assert!(app.active_modal.is_none());
+    assert_eq!(app.search_query, "q");
+
+    // Pressing Ctrl+q even while search is focused opens quit modal
+    app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+    assert!(matches!(app.active_modal, Some(ActiveModal::Quit(_))));
+
+    // Pressing Enter confirms default Detach
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.active_modal.is_none());
+    assert_eq!(*fake_tmux.detach_calls.lock().unwrap(), 1);
+    assert_eq!(*fake_tmux.kill_calls.lock().unwrap(), 0);
+
+    // Exit search, press 'q' in list -> select QuitAll -> calls kill_session
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.search_query.is_empty());
+    app.handle_key(key(KeyCode::Char('q')));
+    assert!(matches!(app.active_modal, Some(ActiveModal::Quit(_))));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.active_modal.is_none());
+    assert_eq!(*fake_tmux.detach_calls.lock().unwrap(), 1);
+    assert_eq!(*fake_tmux.kill_calls.lock().unwrap(), 1);
+
+    // When tmux popups are supported, 'q' queues SideEffect::OpenPopup { kind: PopupKind::Quit }
+    let popup_tmux = Arc::new(RecordingQuitTmux {
+        supports_popups: true,
+        detach_calls: Mutex::new(0),
+        kill_calls: Mutex::new(0),
+    });
+    let mut popup_app =
+        SidebarApp::new(paths, Some(popup_tmux), None, Some(60.0), Some(false), 0.0);
+    popup_app.refresh_state_sync(true);
+    popup_app.handle_key(key(KeyCode::Char('q')));
+    assert!(popup_app.active_modal.is_none());
+    assert!(popup_app.pending_effects.iter().any(|e| matches!(
+        e,
+        SideEffect::OpenPopup {
+            kind: PopupKind::Quit,
+            ..
+        }
+    )));
+}

@@ -88,6 +88,7 @@ agyr hooks-status     # Show whether optional hooks are installed
 | `Alt+←` / `Alt+→` (or `Alt+h` / `Alt+l`, or hover mouse) | Switch focus between sidebar and `agy` pane |
 | `Alt+b` | Hide / show the sidebar |
 | `Alt+[` / `Alt+]` | Shrink / widen the sidebar (15%–45%) |
+| `Ctrl+q` | Open quit dialog from any pane (detach keeping sessions running, or quit & close all) |
 | `n` | Start a new conversation in the current project (or open picker if none) |
 | `N` | Open the centered project, model, and mode picker |
 | `?` | Open shortcuts & help modal |
@@ -100,6 +101,7 @@ agyr hooks-status     # Show whether optional hooks are installed
 | `x` / `X` | Close the selected background session (or all open sessions, with confirmation) |
 | `s` | Show / hide subagent conversations |
 | `r` | Refresh immediately |
+| `q` | Open quit dialog from the sidebar |
 
 ## Configuration
 

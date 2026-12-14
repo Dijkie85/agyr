@@ -9,7 +9,7 @@ use crate::readers::models_list::spawn_models_refresh;
 use crate::readers::projects::{list_local_repos, load_projects};
 use crate::tmux_manager::{NewConvRequest, TmuxBackend, TmuxManager};
 use crate::ui::app::run_sidebar_tui;
-use crate::ui::modals::{run_help_popup, run_new_conversation_popup};
+use crate::ui::modals::{QuitChoice, run_help_popup, run_new_conversation_popup, run_quit_popup};
 use crate::ui::theme::format_ram_mb;
 use crate::updater::{
     CURRENT_VERSION, SkipReason, UpdateOptions, UpdateOutcome, cached_available_update,
@@ -79,6 +79,8 @@ pub enum Commands {
     },
     /// Open the shortcuts & help modal (internal)
     HelpModal,
+    /// Open the quit dialog (internal)
+    QuitModal,
     /// Print formatted summary for the tmux bottom status bar
     StatusBar,
     /// Install optional Antigravity hooks in ~/.gemini/config/hooks.json
@@ -278,8 +280,8 @@ fn render_placeholder_screen() {
         ),
         ("", ""),
         (
-            "\x1b[2mAlt+←/→ switch pane · Alt+b sidebar · Alt+[/] width\x1b[0m",
-            "Alt+←/→ switch pane · Alt+b sidebar · Alt+[/] width",
+            "\x1b[2mAlt+←/→ switch pane · Alt+b sidebar · Alt+[/] width · Ctrl+q quit\x1b[0m",
+            "Alt+←/→ switch pane · Alt+b sidebar · Alt+[/] width · Ctrl+q quit",
         ),
     ];
 
@@ -431,6 +433,49 @@ fn cmd_help_modal(paths: AppPaths) -> i32 {
     0
 }
 
+fn read_managed_active_count(paths: &AppPaths) -> usize {
+    let Ok(content) = fs::read_to_string(paths.status_snapshot_path()) else {
+        return 0;
+    };
+    let Ok(Value::Object(data)) = serde_json::from_str::<Value>(&content) else {
+        return 0;
+    };
+    data.get("managed_active_count")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize
+}
+
+fn cmd_quit_modal(paths: AppPaths, socket: String, session: String) -> i32 {
+    let tmux = TmuxManager::new(paths.clone(), socket, session);
+    let open_count = tmux
+        .list_panes()
+        .iter()
+        .filter(|p| p.role == "conv" && !p.pane_dead)
+        .count();
+    let active_count = read_managed_active_count(&paths).min(open_count);
+
+    let Some(choice) = run_quit_popup(open_count, active_count) else {
+        return 0;
+    };
+
+    match choice {
+        QuitChoice::Detach => {
+            if tmux.detach_client() {
+                0
+            } else {
+                1
+            }
+        }
+        QuitChoice::QuitAll => {
+            if tmux.kill_session() {
+                0
+            } else {
+                1
+            }
+        }
+    }
+}
+
 pub fn format_status_bar(paths: &AppPaths) -> String {
     let snap_path = paths.status_snapshot_path();
     let Ok(content) = fs::read_to_string(&snap_path) else {
@@ -468,7 +513,10 @@ pub fn format_status_bar(paths: &AppPaths) -> String {
         parts.push(format!("#[fg=#3fb950]● {} running#[default]", running));
     }
     parts.push(format!("Open: {} ({})", opened, format_ram_mb(rss_kb)));
-    parts.push("#[fg=#8b949e]Alt+←/→ pane · Alt+b sidebar · Alt+[/] width#[default]".to_string());
+    parts.push(
+        "#[fg=#8b949e]Alt+←/→ pane · Alt+b sidebar · Alt+[/] width · Ctrl+q quit#[default]"
+            .to_string(),
+    );
     parts.join(" │ ")
 }
 
@@ -542,6 +590,7 @@ pub fn run_cli() -> i32 {
             cmd_new_modal(paths, cli.socket, cli.session, preselect_project)
         }
         Some(Commands::HelpModal) => cmd_help_modal(paths),
+        Some(Commands::QuitModal) => cmd_quit_modal(paths, cli.socket, cli.session),
         Some(Commands::StatusBar) => cmd_status_bar(paths),
         Some(Commands::InstallHooks) => cmd_install_hooks(paths),
         Some(Commands::UninstallHooks) => cmd_uninstall_hooks(paths),

@@ -190,6 +190,7 @@ pub fn render_tmux_config(self_cmd: &str, socket_name: &str, session_name: &str)
     );
     let apply_width_cmd =
         format_self_subcommand(self_cmd, "resize-sidebar 0", socket_name, session_name);
+    let quit_cmd = format_self_subcommand(self_cmd, "quit-modal", socket_name, session_name);
     let status_cmd = format!("{} status-bar", self_cmd);
     let default_lang = if cfg!(target_os = "macos") {
         "en_US.UTF-8"
@@ -213,7 +214,7 @@ set -g status-position bottom
 set -g status-interval 2
 set -g status-style "bg=#161b22,fg=#c9d1d9"
 set -g status-left-length 30
-set -g status-right-length 110
+set -g status-right-length 125
 set -g status-left " #[bold,fg=#58a6ff]Antigravity#[default] │ "
 set -g status-right "#({status_cmd}) "
 set -g window-status-format ""
@@ -231,6 +232,9 @@ bind-key -n M-l select-pane -R
 bind-key -n M-b run-shell "{toggle_cmd}"
 bind-key -n M-[ run-shell "{shrink_cmd}"
 bind-key -n M-] run-shell "{grow_cmd}"
+
+# Open quit dialog from any pane (detach or close all sessions)
+bind-key -n C-q display-popup -E -w 56 -h 15 -b rounded -S "fg=#58a6ff" -T " Quit agyr " "{quit_cmd}"
 
 # Keep configured sidebar percentage on attach or terminal resize
 set-hook -g client-attached 'run-shell "{apply_width_cmd}"'
@@ -265,6 +269,15 @@ pub trait TmuxBackend: Send + Sync {
     fn get_client_ttys(&self) -> Vec<String>;
     fn open_new_conversation_popup(&self, preselect_project_id: Option<&str>) -> bool;
     fn open_help_popup(&self) -> bool;
+    fn open_quit_popup(&self) -> bool {
+        false
+    }
+    fn detach_client(&self) -> bool {
+        false
+    }
+    fn kill_session(&self) -> bool {
+        false
+    }
     fn supports_popups(&self) -> bool {
         true
     }
@@ -682,11 +695,9 @@ impl TmuxManager {
         true
     }
 
-    pub fn open_popup(&self, command: &str, width: &str, height: &str, title: &str) -> bool {
+    fn run_popup(&self, command: &str, width: &str, height: &str, title: &str) -> Option<Output> {
         let clients = self.get_client_ttys();
-        let Some(first_client) = clients.first() else {
-            return false;
-        };
+        let first_client = clients.first()?;
         let mut args = vec![
             "display-popup".to_string(),
             "-E".to_string(),
@@ -706,7 +717,12 @@ impl TmuxManager {
             args.push(format!(" {} ", title));
         }
         args.push(command.to_string());
-        self.run_owned(&args).is_some_and(|o| o.status.success())
+        self.run_owned(&args)
+    }
+
+    pub fn open_popup(&self, command: &str, width: &str, height: &str, title: &str) -> bool {
+        self.run_popup(command, width, height, title)
+            .is_some_and(|o| o.status.success())
     }
 
     pub fn focus_sidebar(&self) {
@@ -1018,5 +1034,38 @@ impl TmuxBackend for TmuxManager {
             &self.session_name,
         );
         self.open_popup(&cmd, "66%", "78%", "Shortcuts & help")
+    }
+
+    fn open_quit_popup(&self) -> bool {
+        let self_cmd = resolve_self_command();
+        let cmd = format_self_subcommand(
+            &self_cmd,
+            "quit-modal",
+            &self.socket_name,
+            &self.session_name,
+        );
+        match self.run_popup(&cmd, "56", "15", "Quit agyr") {
+            Some(out) if out.status.success() => true,
+            // If the popup opened and the user chose Detach or Quit, tmux tears down the
+            // popup immediately without writing a popup-launch error to stderr.
+            Some(out) => String::from_utf8_lossy(&out.stderr).trim().is_empty(),
+            None => false,
+        }
+    }
+
+    fn detach_client(&self) -> bool {
+        let clients = self.get_client_ttys();
+        if let Some(first_client) = clients.first() {
+            return self
+                .run(&["detach-client", "-t", first_client])
+                .is_some_and(|o| o.status.success());
+        }
+        self.run(&["detach-client", "-s", &self.session_name])
+            .is_some_and(|o| o.status.success())
+    }
+
+    fn kill_session(&self) -> bool {
+        self.run(&["kill-session", "-t", &self.session_name])
+            .is_some_and(|o| o.status.success())
     }
 }

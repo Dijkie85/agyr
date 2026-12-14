@@ -1342,8 +1342,13 @@ pub fn build_help_lines(config_path: &Path) -> Vec<Line<'static>> {
             "Show or hide subagent conversations",
         ),
         row("r", "                ", "Refresh now"),
+        row(
+            "q",
+            "                ",
+            "Open quit dialog (detach or quit all)",
+        ),
         Line::from(""),
-        Line::from(Span::styled("Panes (works from any pane)", hdr)),
+        Line::from(Span::styled("Panes & session (works from any pane)", hdr)),
         row(
             "Alt+← / Alt+→",
             "    ",
@@ -1352,6 +1357,11 @@ pub fn build_help_lines(config_path: &Path) -> Vec<Line<'static>> {
         row("Alt+h / Alt+l", "    ", "Alternative keys to switch panes"),
         row("Alt+b", "            ", "Hide or show the sidebar"),
         row("Alt+[ / Alt+]", "    ", "Shrink or widen the sidebar"),
+        row(
+            "Ctrl+q",
+            "           ",
+            "Open quit dialog (detach or close all sessions)",
+        ),
         Line::from(""),
         Line::from(Span::styled("Preferences", hdr)),
         Line::from(vec![
@@ -1611,6 +1621,398 @@ impl HelpState {
             chunks[3],
         );
         self.btn_close = chunks[3];
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitChoice {
+    Detach,
+    QuitAll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitFocus {
+    Detach,
+    QuitAll,
+    Cancel,
+}
+
+impl QuitFocus {
+    fn next(self) -> Self {
+        match self {
+            Self::Detach => Self::QuitAll,
+            Self::QuitAll => Self::Cancel,
+            Self::Cancel => Self::Detach,
+        }
+    }
+
+    fn prev(self) -> Self {
+        match self {
+            Self::Detach => Self::Cancel,
+            Self::QuitAll => Self::Detach,
+            Self::Cancel => Self::QuitAll,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct QuitModalState {
+    pub open_count: usize,
+    pub active_count: usize,
+    /// Defaults to Detach so pressing Enter never closes running sessions unexpectedly.
+    pub focus: QuitFocus,
+    btn_detach: Rect,
+    btn_quit_all: Rect,
+    btn_cancel: Rect,
+}
+
+impl QuitModalState {
+    pub fn new(open_count: usize, active_count: usize) -> Self {
+        Self {
+            open_count,
+            active_count: active_count.min(open_count),
+            focus: QuitFocus::Detach,
+            btn_detach: Rect::default(),
+            btn_quit_all: Rect::default(),
+            btn_cancel: Rect::default(),
+        }
+    }
+
+    pub fn handle_key(&mut self, key: KeyEvent) -> ModalAction<QuitChoice> {
+        if key.kind == KeyEventKind::Release {
+            return ModalAction::Continue;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            return match key.code {
+                KeyCode::Char('c') | KeyCode::Char('q') => ModalAction::Dismiss(None),
+                _ => ModalAction::Continue,
+            };
+        }
+        if key.modifiers.contains(KeyModifiers::ALT) {
+            return ModalAction::Continue;
+        }
+        match key.code {
+            KeyCode::Esc => ModalAction::Dismiss(None),
+            KeyCode::Char('d') | KeyCode::Char('D') => {
+                ModalAction::Dismiss(Some(QuitChoice::Detach))
+            }
+            KeyCode::Tab
+            | KeyCode::Down
+            | KeyCode::Right
+            | KeyCode::Char('j')
+            | KeyCode::Char('l') => {
+                self.focus = self.focus.next();
+                ModalAction::Continue
+            }
+            KeyCode::BackTab
+            | KeyCode::Up
+            | KeyCode::Left
+            | KeyCode::Char('k')
+            | KeyCode::Char('h') => {
+                self.focus = self.focus.prev();
+                ModalAction::Continue
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => match self.focus {
+                QuitFocus::Detach => ModalAction::Dismiss(Some(QuitChoice::Detach)),
+                QuitFocus::QuitAll => ModalAction::Dismiss(Some(QuitChoice::QuitAll)),
+                QuitFocus::Cancel => ModalAction::Dismiss(None),
+            },
+            _ => ModalAction::Continue,
+        }
+    }
+
+    pub fn handle_mouse(&mut self, mouse: MouseEvent) -> ModalAction<QuitChoice> {
+        if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
+            if rect_contains(self.btn_detach, mouse.column, mouse.row) {
+                return ModalAction::Dismiss(Some(QuitChoice::Detach));
+            }
+            if rect_contains(self.btn_quit_all, mouse.column, mouse.row) {
+                return ModalAction::Dismiss(Some(QuitChoice::QuitAll));
+            }
+            if rect_contains(self.btn_cancel, mouse.column, mouse.row) {
+                return ModalAction::Dismiss(None);
+            }
+        }
+        ModalAction::Continue
+    }
+
+    fn summary_lines(&self, bg: Color) -> Vec<Line<'static>> {
+        let noun = if self.open_count == 1 {
+            "conversation"
+        } else {
+            "conversations"
+        };
+        if self.open_count == 0 {
+            vec![
+                Line::from(Span::styled(
+                    "No open conversations.",
+                    Style::default()
+                        .fg(FG_PRIMARY)
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    "Detach to leave agyr ready, or quit completely.",
+                    Style::default().fg(FG_BODY).bg(bg),
+                )),
+            ]
+        } else if self.active_count > 0 {
+            vec![
+                Line::from(Span::styled(
+                    format!(
+                        "{} open {} ({} active).",
+                        self.open_count, noun, self.active_count
+                    ),
+                    Style::default()
+                        .fg(FG_ORANGE)
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    "Detach keeps them running in the background.",
+                    Style::default().fg(FG_BODY).bg(bg),
+                )),
+                Line::from(Span::styled(
+                    "Run agyr anytime to return where you left off.",
+                    Style::default().fg(FG_MUTED).bg(bg),
+                )),
+            ]
+        } else {
+            vec![
+                Line::from(Span::styled(
+                    format!("{} open {}.", self.open_count, noun),
+                    Style::default()
+                        .fg(FG_PRIMARY)
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    "Detach keeps them open in the background.",
+                    Style::default().fg(FG_BODY).bg(bg),
+                )),
+                Line::from(Span::styled(
+                    "Run agyr anytime to return where you left off.",
+                    Style::default().fg(FG_MUTED).bg(bg),
+                )),
+            ]
+        }
+    }
+
+    fn render_action_row(
+        frame: &mut Frame,
+        area: Rect,
+        label: &str,
+        focused: bool,
+        colors: (Color, Color),
+    ) {
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        let (bg, fg) = colors;
+        let text = if focused {
+            format!("▸ {} ◂", label)
+        } else {
+            label.to_string()
+        };
+        let shown = truncate_str_to_width(&text, area.width as usize);
+        frame.render_widget(
+            Paragraph::new(shown)
+                .alignment(Alignment::Center)
+                .style(Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD)),
+            area,
+        );
+    }
+
+    fn render_buttons(
+        &mut self,
+        frame: &mut Frame,
+        detach_area: Rect,
+        quit_area: Rect,
+        cancel_area: Rect,
+    ) {
+        let narrow = detach_area.width < 26;
+        let detach_label = if narrow {
+            "Detach"
+        } else if self.open_count > 0 {
+            "Detach (keep running)"
+        } else {
+            "Detach (stay ready)"
+        };
+        let quit_label = if self.open_count == 0 {
+            if narrow { "Quit" } else { "Quit agyr" }
+        } else if narrow {
+            "Quit all"
+        } else {
+            "Quit & close all"
+        };
+
+        let detach_focused = self.focus == QuitFocus::Detach;
+        Self::render_action_row(
+            frame,
+            detach_area,
+            detach_label,
+            detach_focused,
+            if detach_focused {
+                (BG_BTN_PRIMARY, FG_WHITE)
+            } else {
+                (BG_HL_UNFOCUSED, FG_PRIMARY)
+            },
+        );
+        self.btn_detach = detach_area;
+
+        let quit_focused = self.focus == QuitFocus::QuitAll;
+        Self::render_action_row(
+            frame,
+            quit_area,
+            quit_label,
+            quit_focused,
+            if quit_focused {
+                (FG_ORANGE, BG_SCREEN)
+            } else {
+                (BG_BTN_WARNING, FG_WHITE)
+            },
+        );
+        self.btn_quit_all = quit_area;
+
+        let cancel_focused = self.focus == QuitFocus::Cancel;
+        Self::render_action_row(
+            frame,
+            cancel_area,
+            "Cancel",
+            cancel_focused,
+            if cancel_focused {
+                (BG_HL_FOCUSED, FG_WHITE)
+            } else {
+                (BG_BTN, FG_PRIMARY)
+            },
+        );
+        self.btn_cancel = cancel_area;
+    }
+
+    pub fn render_popup(&mut self, frame: &mut Frame, area: Rect) {
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        frame.render_widget(
+            Block::default().style(Style::default().bg(BG_SCREEN).fg(FG_PRIMARY)),
+            area,
+        );
+        let pad_x = if area.width >= 20 { 2 } else { 0 };
+        let pad_y = if area.height >= 10 { 1 } else { 0 };
+        let inner = Rect {
+            x: area.x.saturating_add(pad_x),
+            y: area.y.saturating_add(pad_y),
+            width: area.width.saturating_sub(pad_x * 2),
+            height: area.height.saturating_sub(pad_y * 2),
+        };
+        if inner.width < 10 || inner.height < 6 {
+            self.btn_detach = Rect::default();
+            self.btn_quit_all = Rect::default();
+            self.btn_cancel = Rect::default();
+            return;
+        }
+
+        let roomy = inner.height >= 11;
+        let gap = if roomy { 1 } else { 0 };
+        let hint_h = if inner.height >= 9 { 1 } else { 0 };
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Min(2),         // summary
+                Constraint::Length(gap),    // gap
+                Constraint::Length(1),      // detach btn
+                Constraint::Length(gap),    // gap
+                Constraint::Length(1),      // quit all btn
+                Constraint::Length(gap),    // gap
+                Constraint::Length(1),      // cancel btn
+                Constraint::Length(gap),    // gap
+                Constraint::Length(hint_h), // hints
+            ])
+            .split(inner);
+
+        frame.render_widget(
+            Paragraph::new(self.summary_lines(BG_SCREEN))
+                .style(Style::default().bg(BG_SCREEN).fg(FG_PRIMARY))
+                .wrap(Wrap { trim: true }),
+            chunks[0],
+        );
+
+        self.render_buttons(frame, chunks[2], chunks[4], chunks[6]);
+
+        if chunks[8].height > 0 {
+            let hint = truncate_str_to_width(
+                "d detach · ↑/↓ select · Enter confirm · Esc cancel",
+                chunks[8].width as usize,
+            );
+            frame.render_widget(
+                Paragraph::new(hint)
+                    .alignment(Alignment::Center)
+                    .style(Style::default().fg(FG_DIM).bg(BG_SCREEN)),
+                chunks[8],
+            );
+        }
+    }
+
+    pub fn render_narrow_modal(&mut self, frame: &mut Frame, area: Rect) {
+        let card_w = ((area.width as f32 * 0.94).round() as u16)
+            .min(48)
+            .min(area.width)
+            .max(20.min(area.width));
+        let card_h = 13u16.min(area.height).max(9.min(area.height));
+        let card = centered_rect(area, card_w, card_h);
+
+        frame.render_widget(Clear, card);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(FG_BLUE).bg(BG_SURFACE))
+            .style(Style::default().bg(BG_SURFACE).fg(FG_PRIMARY));
+        frame.render_widget(block, card);
+
+        let inner = Rect {
+            x: card.x + 2,
+            y: card.y + 1,
+            width: card.width.saturating_sub(4),
+            height: card.height.saturating_sub(2),
+        };
+        if inner.width < 6 || inner.height < 6 {
+            self.btn_detach = Rect::default();
+            self.btn_quit_all = Rect::default();
+            self.btn_cancel = Rect::default();
+            return;
+        }
+
+        let gap = if inner.height >= 10 { 1 } else { 0 };
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1),   // title
+                Constraint::Min(2),      // summary
+                Constraint::Length(1),   // detach
+                Constraint::Length(gap), // gap
+                Constraint::Length(1),   // quit all
+                Constraint::Length(gap), // gap
+                Constraint::Length(1),   // cancel
+            ])
+            .split(inner);
+
+        frame.render_widget(
+            Paragraph::new("Quit agyr").style(
+                Style::default()
+                    .fg(FG_BLUE)
+                    .bg(BG_SURFACE)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            chunks[0],
+        );
+        frame.render_widget(
+            Paragraph::new(self.summary_lines(BG_SURFACE))
+                .style(Style::default().bg(BG_SURFACE).fg(FG_PRIMARY))
+                .wrap(Wrap { trim: true }),
+            chunks[1],
+        );
+
+        self.render_buttons(frame, chunks[2], chunks[4], chunks[6]);
     }
 }
 
@@ -1891,6 +2293,42 @@ pub fn run_new_conversation_popup(
                 Ok(Event::Mouse(mouse)) => {
                     if let ModalAction::Dismiss(res) = state.handle_mouse(mouse) {
                         return res;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Run the standalone `Quit agyr` popup inside `tmux display-popup`.
+pub fn run_quit_popup(open_count: usize, active_count: usize) -> Option<QuitChoice> {
+    let Ok(mut terminal) = TerminalGuard::enter() else {
+        return None;
+    };
+    let _guard = TerminalGuard;
+    let mut state = QuitModalState::new(open_count, active_count);
+
+    loop {
+        if terminal
+            .draw(|f| {
+                let area = f.area();
+                state.render_popup(f, area);
+            })
+            .is_err()
+        {
+            return None;
+        }
+        if event::poll(Duration::from_millis(100)).unwrap_or(false) {
+            match event::read() {
+                Ok(Event::Key(key)) => {
+                    if let ModalAction::Dismiss(choice) = state.handle_key(key) {
+                        return choice;
+                    }
+                }
+                Ok(Event::Mouse(mouse)) => {
+                    if let ModalAction::Dismiss(choice) = state.handle_mouse(mouse) {
+                        return choice;
                     }
                 }
                 _ => {}

@@ -249,6 +249,7 @@ fn test_state_collector_statuses_and_unread_clear() {
     let bar = format_status_bar(&paths);
     assert!(bar.contains("● 1 running"));
     assert!(bar.contains("Open: 0 (0 MB)"));
+    assert!(bar.contains("Ctrl+q quit"));
 
     // Marking viewed clears unread immediately
     collector.mark_viewed("c-unread");
@@ -272,12 +273,30 @@ fn test_tmux_config_contains_keybindings_and_kitty_hyperlinks() {
     assert!(cfg.contains("set -g focus-follows-mouse on"));
     assert!(cfg.contains("M-Left select-pane -L"));
     assert!(cfg.contains("M-Right select-pane -R"));
+    assert!(cfg.contains("set -g status-right-length 125"));
     assert!(cfg.contains(r#"M-b run-shell "/usr/local/bin/agyr toggle-sidebar""#));
     assert!(cfg.contains(r#"M-[ run-shell "/usr/local/bin/agyr resize-sidebar -5""#));
     assert!(cfg.contains(r#"M-] run-shell "/usr/local/bin/agyr resize-sidebar 5""#));
+    assert!(cfg.contains(r#"C-q display-popup -E -w 56 -h 15 -b rounded -S "fg=#58a6ff" -T " Quit agyr " "/usr/local/bin/agyr quit-modal""#));
     assert!(cfg.contains(r#"client-attached 'run-shell "/usr/local/bin/agyr resize-sidebar 0"'"#));
     assert!(cfg.contains(r#"client-resized 'run-shell "/usr/local/bin/agyr resize-sidebar 0"'"#));
     assert!(cfg.contains("xterm-kitty:hyperlinks"));
+}
+
+#[test]
+fn test_cli_parses_quit_modal_and_flags() {
+    let cli = Cli::try_parse_from([
+        "agyr",
+        "--socket",
+        "custom",
+        "--session",
+        "dev",
+        "quit-modal",
+    ])
+    .unwrap();
+    assert_eq!(cli.socket, "custom");
+    assert_eq!(cli.session, "dev");
+    assert!(matches!(cli.command, Some(Commands::QuitModal)));
 }
 
 #[test]
@@ -632,4 +651,8 @@ fn test_live_isolated_tmux_swap_and_toggle() {
     let sb_recovered = panes_recovered.iter().find(|p| p.role == "sidebar");
     assert!(sb_recovered.is_some());
     assert!(sb_recovered.unwrap().active_in_workspace);
+
+    // kill_session cleanly tears down the isolated agyr session
+    assert!(tmux.kill_session());
+    assert!(!tmux.has_session());
 }

@@ -14,7 +14,7 @@ use crate::state::StateCollector;
 use crate::tmux_manager::{NewConvRequest, TmuxBackend};
 use crate::ui::modals::{
     ConfirmKind, ConfirmModalState, HelpState, ModalAction, NewConversationChoice,
-    NewConversationState,
+    NewConversationState, QuitChoice, QuitModalState,
 };
 use crate::ui::notifications::send_terminal_alert;
 use crate::ui::theme::{
@@ -60,6 +60,7 @@ pub enum ActiveModal {
     Confirm(ConfirmModalState),
     NewConversation(NewConversationState),
     Help(HelpState),
+    Quit(QuitModalState),
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +130,7 @@ pub struct ToastMessage {
 pub enum PopupKind {
     NewConversation,
     Help,
+    Quit,
 }
 
 /// Side-effect commands emitted by SidebarApp for the runtime loop to execute asynchronously.
@@ -838,6 +840,27 @@ impl SidebarApp {
         self.dirty = true;
     }
 
+    pub fn push_inapp_quit_modal(&mut self) {
+        let open_count = self.snapshot.managed_open_count;
+        let active_count = self
+            .snapshot
+            .conversations
+            .iter()
+            .filter(|it| {
+                it.is_managed_open
+                    && matches!(
+                        it.status,
+                        ConversationStatus::Running | ConversationStatus::Attention
+                    )
+            })
+            .count();
+        self.active_modal = Some(ActiveModal::Quit(QuitModalState::new(
+            open_count,
+            active_count,
+        )));
+        self.dirty = true;
+    }
+
     fn ensure_cursor_visible(&mut self, viewport_height: usize) {
         if self.rows.is_empty() || viewport_height == 0 {
             self.scroll_y = 0;
@@ -1149,6 +1172,37 @@ impl SidebarApp {
         self.push_inapp_help_modal();
     }
 
+    pub fn action_quit(&mut self) {
+        if self.can_use_tmux_popup() {
+            self.pending_effects.push(SideEffect::OpenPopup {
+                kind: PopupKind::Quit,
+                preselect_project_id: None,
+            });
+            return;
+        }
+        self.push_inapp_quit_modal();
+    }
+
+    fn finish_quit_modal(&mut self, choice: Option<QuitChoice>) {
+        let Some(choice) = choice else {
+            return;
+        };
+        if let Some(ref tmux) = self.tmux {
+            match choice {
+                QuitChoice::Detach => {
+                    if !tmux.detach_client() {
+                        self.notify("Could not detach session.", true);
+                    }
+                }
+                QuitChoice::QuitAll => {
+                    if !tmux.kill_session() {
+                        self.notify("Could not stop agyr session.", true);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn action_close_selected(&mut self) {
         let Some(item) = self.highlighted_conversation().cloned() else {
             return;
@@ -1353,16 +1407,33 @@ impl SidebarApp {
                     }
                     ModalAction::Dismiss(_) => {}
                 },
+                ActiveModal::Quit(st) => match st.handle_key(key) {
+                    ModalAction::Continue => {
+                        self.active_modal = Some(modal);
+                    }
+                    ModalAction::Dismiss(choice) => {
+                        self.finish_quit_modal(choice);
+                    }
+                },
             }
             self.dirty = true;
             return;
         }
 
-        // Global Ctrl+F (Ctrl+C intentionally ignored so accidental Ctrl+C with
+        // Global Ctrl+F / Ctrl+Q (Ctrl+C intentionally ignored so accidental Ctrl+C with
         // focus-follows-mouse never kills the sidebar pane)
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('f') {
-            self.action_toggle_fulltext_search();
-            return;
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Char('f') => {
+                    self.action_toggle_fulltext_search();
+                    return;
+                }
+                KeyCode::Char('q') => {
+                    self.action_quit();
+                    return;
+                }
+                _ => {}
+            }
         }
 
         // Search input focused handling
@@ -1510,6 +1581,7 @@ impl SidebarApp {
                 self.pending_effects
                     .push(SideEffect::TriggerPoll { force_render: true });
             }
+            KeyCode::Char('q') => self.action_quit(),
             KeyCode::Esc if !self.search_query.is_empty() => {
                 self.search_query.clear();
                 self.search_cursor = 0;
@@ -1539,6 +1611,10 @@ impl SidebarApp {
                 ActiveModal::Help(st) => match st.handle_mouse(mouse) {
                     ModalAction::Continue => self.active_modal = Some(modal),
                     ModalAction::Dismiss(_) => {}
+                },
+                ActiveModal::Quit(st) => match st.handle_mouse(mouse) {
+                    ModalAction::Continue => self.active_modal = Some(modal),
+                    ModalAction::Dismiss(choice) => self.finish_quit_modal(choice),
                 },
             }
             self.dirty = true;
@@ -1661,6 +1737,7 @@ impl SidebarApp {
                 ActiveModal::Confirm(st) => st.render(frame, area),
                 ActiveModal::NewConversation(st) => st.render_narrow_modal(frame, area),
                 ActiveModal::Help(st) => st.render_narrow_modal(frame, area),
+                ActiveModal::Quit(st) => st.render_narrow_modal(frame, area),
             }
         }
 
@@ -2473,10 +2550,15 @@ impl SidebarApp {
         if area.height == 0 || area.width < 3 {
             return;
         }
-        let text = truncate_str_to_width(
-            "Enter open · n new · ? help",
-            area.width.saturating_sub(2) as usize,
-        );
+        let avail = area.width.saturating_sub(2) as usize;
+        let raw = if avail >= 36 {
+            "Enter open · n new · ? help · q quit"
+        } else if avail >= 23 {
+            "n new · ? help · q quit"
+        } else {
+            "? help · q quit"
+        };
+        let text = truncate_str_to_width(raw, avail);
         frame.render_widget(
             Paragraph::new(text).style(Style::default().fg(FG_DIM).bg(BG_SCREEN)),
             Rect {
@@ -2701,6 +2783,15 @@ pub fn run_sidebar_tui(
                                 app.push_inapp_new_modal(preselect_project_id.as_deref());
                             }
                             PopupKind::Help => app.push_inapp_help_modal(),
+                            PopupKind::Quit => {
+                                let has_client = app
+                                    .tmux
+                                    .as_ref()
+                                    .is_none_or(|t| !t.get_client_ttys().is_empty());
+                                if has_client {
+                                    app.push_inapp_quit_modal();
+                                }
+                            }
                         }
                     }
                     app.dirty = true;
@@ -2738,6 +2829,7 @@ pub fn run_sidebar_tui(
                                     tmux_clone.open_new_conversation_popup(pre.as_deref())
                                 }
                                 PopupKind::Help => tmux_clone.open_help_popup(),
+                                PopupKind::Quit => tmux_clone.open_quit_popup(),
                             };
                             let _ = tx.send(WorkerMsg::PopupClosed {
                                 kind,
